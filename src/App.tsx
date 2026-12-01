@@ -5,6 +5,11 @@ import { useEffect, useMemo, useState } from "react";
 type FieldName = "balls" | "ballWeight" | "hydration" | "proofingHours" | "saltPercent" | "manualYeast";
 type DraftRecipe = Record<FieldName, string>;
 type YeastType = "fresh" | "dry";
+type ProofingMode = "duration" | "deadline";
+type ReadyBy = { date: string; time: string };
+type ProofingSchedule =
+  | { hours: number; readyAt: Date; error?: never }
+  | { hours?: never; readyAt?: never; error: string };
 
 const DEFAULT_RECIPE: DraftRecipe = {
   balls: "1",
@@ -19,6 +24,11 @@ const DEFAULT_RECIPE: DraftRecipe = {
 const FRESH_YEAST_CURVE = 0.0215;
 const DRY_TO_FRESH_RATIO = 7 / 25;
 const STORAGE_KEY = "dimateo-recipe-v1";
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const MIN_PROOFING_HOURS = 1;
+const MAX_PROOFING_HOURS = 72;
+const EMPTY_READY_BY: ReadyBy = { date: "", time: "" };
 const parseValue = (value: string) => Number(value.replace(",", "."));
 const format = (value: number, digits = 0) => new Intl.NumberFormat("pl-PL", {
   minimumFractionDigits: digits,
@@ -47,12 +57,53 @@ function formatReadyMoment(start: Date, readyAt: Date) {
   return `${date} o ${time}`;
 }
 
+function localDateTimeFields(date: Date): ReadyBy {
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return {
+    date: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
+    time: `${pad(date.getHours())}:${pad(date.getMinutes())}`,
+  };
+}
+
+function getProofingSchedule(duration: string, readyBy: ReadyBy | null, now: Date): ProofingSchedule {
+  if (!readyBy) {
+    const hours = duration.trim() ? parseValue(duration) : NaN;
+    if (!Number.isFinite(hours)) return { error: "Podaj czas wyrastania." };
+    if (hours < MIN_PROOFING_HOURS || hours > MAX_PROOFING_HOURS) {
+      return { error: "Czas powinien wynosić od 1 do 72 godzin." };
+    }
+    return { hours, readyAt: new Date(now.getTime() + hours * HOUR_MS) };
+  }
+
+  if (!readyBy.date || !readyBy.time) return { error: "Podaj datę i godzinę pieczenia." };
+
+  const readyAt = new Date(`${readyBy.date}T${readyBy.time}`);
+  const localFields = localDateTimeFields(readyAt);
+  if (!Number.isFinite(readyAt.getTime()) || localFields.date !== readyBy.date || localFields.time !== readyBy.time) {
+    return { error: "Wybierz prawidłową datę i godzinę w lokalnym czasie." };
+  }
+
+  const start = Math.floor(now.getTime() / MINUTE_MS) * MINUTE_MS;
+  const hours = (readyAt.getTime() - start) / HOUR_MS;
+  if (hours <= 0) return { error: "Wybierz termin w przyszłości." };
+  if (hours < MIN_PROOFING_HOURS || hours > MAX_PROOFING_HOURS) {
+    return { error: "Wybierz termin od 1 do 72 godzin od teraz." };
+  }
+  return { hours, readyAt };
+}
+
+function formatProofingDuration(hours: number) {
+  const minutes = Math.round(hours * 60);
+  const wholeHours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  return remainingMinutes ? `${wholeHours} godz. ${remainingMinutes} min` : `${wholeHours} godz.`;
+}
+
 function validate(recipe: DraftRecipe, autoYeast: boolean) {
   const errors: Partial<Record<FieldName, string>> = {};
   const balls = parseValue(recipe.balls);
   const ballWeight = parseValue(recipe.ballWeight);
   const hydration = parseValue(recipe.hydration);
-  const proofingHours = parseValue(recipe.proofingHours);
   const saltPercent = parseValue(recipe.saltPercent);
   const manualYeast = parseValue(recipe.manualYeast);
 
@@ -64,9 +115,6 @@ function validate(recipe: DraftRecipe, autoYeast: boolean) {
 
   if (!Number.isFinite(hydration)) errors.hydration = "Podaj poziom hydracji.";
   else if (hydration < 45 || hydration > 90) errors.hydration = "Hydracja powinna wynosić od 45 do 90%.";
-
-  if (!Number.isFinite(proofingHours)) errors.proofingHours = "Podaj czas wyrastania.";
-  else if (proofingHours < 1 || proofingHours > 72) errors.proofingHours = "Czas powinien wynosić od 1 do 72 godzin.";
 
   if (!Number.isFinite(saltPercent)) errors.saltPercent = "Podaj ilość soli.";
   else if (saltPercent < 0 || saltPercent > 5) errors.saltPercent = "Sól powinna wynosić od 0 do 5%.";
@@ -81,11 +129,10 @@ function validate(recipe: DraftRecipe, autoYeast: boolean) {
   return errors;
 }
 
-function calculateRecipe(recipe: DraftRecipe, autoYeast: boolean, yeastType: YeastType) {
+function calculateRecipe(recipe: DraftRecipe, proofingHours: number, autoYeast: boolean, yeastType: YeastType) {
   const balls = parseValue(recipe.balls);
   const ballWeight = parseValue(recipe.ballWeight);
   const hydration = parseValue(recipe.hydration) / 100;
-  const proofingHours = parseValue(recipe.proofingHours);
   const saltRatio = parseValue(recipe.saltPercent) / 100;
   const manualYeast = parseValue(recipe.manualYeast);
   const targetWeight = balls * ballWeight;
@@ -196,6 +243,8 @@ export default function Home() {
   const [recipe, setRecipe] = useState<DraftRecipe>(DEFAULT_RECIPE);
   const [autoYeast, setAutoYeast] = useState(true);
   const [yeastType, setYeastType] = useState<YeastType>("fresh");
+  const [proofingMode, setProofingMode] = useState<ProofingMode>("duration");
+  const [readyBy, setReadyBy] = useState<ReadyBy>(EMPTY_READY_BY);
   const [storageReady, setStorageReady] = useState(false);
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "error">("idle");
   const [currentTime, setCurrentTime] = useState(() => new Date());
@@ -204,11 +253,15 @@ export default function Home() {
     let savedRecipe: DraftRecipe | null = null;
     let savedAutoYeast: boolean | null = null;
     let savedYeastType: YeastType | null = null;
+    let savedProofingMode: ProofingMode = "duration";
+    let savedReadyBy: ReadyBy | null = null;
     try {
       const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "null") as {
         recipe?: Partial<DraftRecipe>;
         autoYeast?: boolean;
         yeastType?: YeastType;
+        proofingMode?: ProofingMode;
+        readyBy?: ReadyBy;
       } | null;
       const fields = Object.keys(DEFAULT_RECIPE) as FieldName[];
       if (saved?.recipe && fields.every((field) => typeof saved.recipe?.[field] === "string")) {
@@ -216,6 +269,10 @@ export default function Home() {
       }
       if (typeof saved?.autoYeast === "boolean") savedAutoYeast = saved.autoYeast;
       if (saved?.yeastType === "fresh" || saved?.yeastType === "dry") savedYeastType = saved.yeastType;
+      if (typeof saved?.readyBy?.date === "string" && typeof saved.readyBy.time === "string") {
+        savedReadyBy = saved.readyBy;
+        if (saved.proofingMode === "deadline") savedProofingMode = "deadline";
+      }
     } catch {
       window.localStorage.removeItem(STORAGE_KEY);
     }
@@ -224,6 +281,8 @@ export default function Home() {
       if (savedRecipe) setRecipe(savedRecipe);
       if (savedAutoYeast !== null) setAutoYeast(savedAutoYeast);
       if (savedYeastType) setYeastType(savedYeastType);
+      if (savedReadyBy) setReadyBy(savedReadyBy);
+      setProofingMode(savedProofingMode);
       setStorageReady(true);
     }, 0);
     return () => window.clearTimeout(timer);
@@ -231,19 +290,31 @@ export default function Home() {
 
   useEffect(() => {
     if (!storageReady) return;
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ recipe, autoYeast, yeastType }));
-  }, [recipe, autoYeast, yeastType, storageReady]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ recipe, autoYeast, yeastType, proofingMode, readyBy }));
+  }, [recipe, autoYeast, yeastType, proofingMode, readyBy, storageReady]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setCurrentTime(new Date()), 30_000);
-    return () => window.clearInterval(timer);
+    const refreshTime = () => setCurrentTime(new Date());
+    const timer = window.setInterval(refreshTime, 15_000);
+    window.addEventListener("focus", refreshTime);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshTime);
+    };
   }, []);
 
+  const useDeadline = proofingMode === "deadline";
+  const { hours: proofingHours, readyAt, error: proofingError } = getProofingSchedule(
+    recipe.proofingHours,
+    useDeadline ? readyBy : null,
+    currentTime,
+  );
+  const readyTimeLabel = readyAt ? formatReadyMoment(currentTime, readyAt) : null;
   const errors = useMemo(() => validate(recipe, autoYeast), [recipe, autoYeast]);
   const isValid = Object.keys(errors).length === 0;
   const result = useMemo(
-    () => isValid ? calculateRecipe(recipe, autoYeast, yeastType) : null,
-    [recipe, autoYeast, yeastType, isValid],
+    () => isValid && proofingHours !== undefined ? calculateRecipe(recipe, proofingHours, autoYeast, yeastType) : null,
+    [recipe, proofingHours, autoYeast, yeastType, isValid],
   );
 
   const updateField = (field: FieldName, value: string) => {
@@ -256,12 +327,22 @@ export default function Home() {
     updateField("balls", String(next));
   };
   const hydration = parseValue(recipe.hydration);
-  const proofingHours = parseValue(recipe.proofingHours);
   const balls = parseValue(recipe.balls);
-  const readyAt = !errors.proofingHours
-    ? new Date(currentTime.getTime() + proofingHours * 60 * 60 * 1000)
-    : null;
-  const readyTimeLabel = readyAt ? formatReadyMoment(currentTime, readyAt) : null;
+
+  const changeProofingMode = (mode: ProofingMode) => {
+    const now = new Date();
+    if (mode === "deadline" && !readyBy.date && !readyBy.time) {
+      const { readyAt: suggested } = getProofingSchedule(recipe.proofingHours, null, now);
+      setReadyBy(localDateTimeFields(suggested ?? new Date(now.getTime() + parseValue(DEFAULT_RECIPE.proofingHours) * HOUR_MS)));
+    }
+    setCurrentTime(now);
+    setProofingMode(mode);
+  };
+
+  const updateReadyBy = (field: keyof ReadyBy, value: string) => {
+    setCurrentTime(new Date());
+    setReadyBy((current) => ({ ...current, [field]: value }));
+  };
 
   const changeYeastType = (nextType: YeastType) => {
     if (nextType === yeastType) return;
@@ -279,19 +360,26 @@ export default function Home() {
     setRecipe(DEFAULT_RECIPE);
     setAutoYeast(true);
     setYeastType("fresh");
+    setProofingMode("duration");
+    setReadyBy(EMPTY_READY_BY);
+    setCurrentTime(new Date());
     setCopyStatus("idle");
   };
 
   const copyRecipe = async () => {
-    if (!result) return;
+    if (!result || proofingHours === undefined || !readyAt) return;
+    const copyReadyTime = useDeadline ? new Intl.DateTimeFormat("pl-PL", {
+      dateStyle: "long",
+      timeStyle: "short",
+    }).format(readyAt) : formatReadyMoment(currentTime, readyAt);
     const text = [
       `DiMateo — ${recipe.balls} ${pizzaWord(balls)} po ${format(result.perBall)} g`,
       `Mąka: ${format(result.flour)} g`,
       `Woda: ${format(result.water)} g (${format(parseValue(recipe.hydration), 1)}%)`,
       `Sól: ${format(result.salt, 1)} g (${format(parseValue(recipe.saltPercent), 1)}%)`,
       `Drożdże ${yeastType === "fresh" ? "świeże" : "suche"}: ${format(result.yeast, 2)} g`,
-      `Wyrastanie: ${format(proofingHours, 1)} h`,
-      ...(readyTimeLabel ? [`Gotowe: ${readyTimeLabel}`] : []),
+      `Wyrastanie: ${useDeadline ? formatProofingDuration(proofingHours) : `${format(proofingHours, 1)} h`}`,
+      `Gotowe: ${copyReadyTime}`,
     ].join("\n");
 
     try {
@@ -358,27 +446,63 @@ export default function Home() {
           </div>
 
           <div className="parameter-block">
-            <div className="range-heading">
-              <div><label htmlFor="proofingHours">Czas wyrastania</label><small>Automatycznie dopasujemy ilość drożdży.</small></div>
-              <div className={`compact-input ${errors.proofingHours ? "compact-input--invalid" : ""}`}>
-                <input id="proofingHours" type="number" inputMode="decimal" min="1" max="72" step="0.5"
-                  value={recipe.proofingHours} aria-invalid={Boolean(errors.proofingHours)} onChange={(event) => updateField("proofingHours", event.target.value)} />
-                <span>h</span>
+            <div className="presets proofing-mode" role="group" aria-label="Planowanie wyrastania">
+              <button type="button" className={useDeadline ? "" : "is-active"} aria-pressed={!useDeadline}
+                onClick={() => changeProofingMode("duration")}>Czas wyrastania</button>
+              <button type="button" className={useDeadline ? "is-active" : ""} aria-pressed={useDeadline}
+                onClick={() => changeProofingMode("deadline")}>Gotowe na</button>
+            </div>
+            {useDeadline ? (
+              <div className={`ready-by-fields ${proofingError ? "field--invalid" : ""}`}>
+                <div className="field">
+                  <label htmlFor="ready-date">Data pieczenia</label>
+                  <div className="field__control">
+                    <input id="ready-date" type="date" value={readyBy.date} aria-invalid={Boolean(proofingError)}
+                      aria-describedby="proofing-message" onChange={(event) => updateReadyBy("date", event.target.value)} />
+                  </div>
+                </div>
+                <div className="field">
+                  <label htmlFor="ready-time">Godzina pieczenia</label>
+                  <div className="field__control">
+                    <input id="ready-time" type="time" value={readyBy.time} aria-invalid={Boolean(proofingError)}
+                      aria-describedby="proofing-message" onChange={(event) => updateReadyBy("time", event.target.value)} />
+                  </div>
+                </div>
               </div>
-            </div>
-            <div className="presets" aria-label="Szybki wybór czasu wyrastania">
-              {[3, 8, 24, 48].map((hours) => (
-                <button type="button" key={hours} className={proofingHours === hours ? "is-active" : ""}
-                  aria-pressed={proofingHours === hours} onClick={() => updateField("proofingHours", String(hours))}>{hours} h</button>
-              ))}
-            </div>
-            {readyTimeLabel && (
+            ) : (
+              <>
+                <div className="range-heading">
+                  <div>
+                    <label htmlFor="proofingHours">Liczba godzin</label>
+                    {autoYeast && <small>Automatycznie dopasujemy ilość drożdży.</small>}
+                  </div>
+                  <div className={`compact-input ${proofingError ? "compact-input--invalid" : ""}`}>
+                    <input id="proofingHours" type="number" inputMode="decimal" min={MIN_PROOFING_HOURS} max={MAX_PROOFING_HOURS} step="0.5"
+                      value={recipe.proofingHours} aria-invalid={Boolean(proofingError)} aria-describedby="proofing-message"
+                      onChange={(event) => updateField("proofingHours", event.target.value)} />
+                    <span>h</span>
+                  </div>
+                </div>
+                <div className="presets" role="group" aria-label="Szybki wybór czasu wyrastania">
+                  {[3, 8, 24, 48].map((hours) => (
+                    <button type="button" key={hours} className={proofingHours === hours ? "is-active" : ""}
+                      aria-pressed={proofingHours === hours} onClick={() => updateField("proofingHours", String(hours))}>{hours} h</button>
+                  ))}
+                </div>
+              </>
+            )}
+            <p id="proofing-message" className={proofingError ? "field__error" : "sr-only"} aria-live="polite">
+              {proofingError}
+            </p>
+            {readyTimeLabel && proofingHours !== undefined && (
               <div className="ready-time" aria-live="polite">
                 <span className="ready-time__clock" aria-hidden="true" />
-                <p><small>Jeśli zaczynasz teraz</small><strong>Ciasto będzie gotowe {readyTimeLabel}</strong></p>
+                <p>
+                  <small>{useDeadline ? "Czas wyrastania, jeśli zaczynasz teraz" : "Jeśli zaczynasz teraz"}</small>
+                  <strong>{useDeadline ? formatProofingDuration(proofingHours) : `Ciasto będzie gotowe ${readyTimeLabel}`}</strong>
+                </p>
               </div>
             )}
-            <p className={errors.proofingHours ? "field__error" : "sr-only"}>{errors.proofingHours}</p>
           </div>
 
           <div className="two-fields">
@@ -432,7 +556,7 @@ export default function Home() {
                   detail={`${format(result.yeastPercent, 2)}%`} value={`${format(result.yeast, 2)} g`} />
               </ul>
               <div className="recipe-note"><span aria-hidden="true">✦</span><p><strong>Wskazówka DiMateo</strong>
-                {proofingHours >= 24 ? "Długi czas wyrastania — zaplanuj chłodną fermentację i wyjmij ciasto wcześniej."
+                {proofingHours !== undefined && proofingHours >= 24 ? "Długi czas wyrastania — zaplanuj chłodną fermentację i wyjmij ciasto wcześniej."
                   : hydration >= 70 ? "To dość mokre ciasto. Pomogą zwilżone dłonie i delikatne składanie."
                     : "Proporcje są wygodne do pracy w domu. Daj kulkom odpocząć przed formowaniem."}</p></div>
               <button className="copy-button" type="button" onClick={copyRecipe}>

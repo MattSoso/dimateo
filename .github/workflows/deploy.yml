@@ -1,0 +1,77 @@
+name: Deploy dimateo.creativecrafts.pl
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - src/**
+      - public/**
+      - index.html
+      - package.json
+      - package-lock.json
+      - tsconfig.json
+      - vite.config.ts
+      - .github/workflows/deploy.yml
+      - .github/scripts/deploy.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-dimateo
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Build website
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install SSH password helper
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends sshpass
+
+      - name: Upload, verify and publish website
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PASSWORD: ${{ secrets.SSH_PASSWORD }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: bash .github/scripts/deploy.sh
+
+      - name: Verify live website
+        shell: bash
+        run: |
+          set -euo pipefail
+          page="$RUNNER_TEMP/dimateo-live.html"
+          for attempt in 1 2 3; do
+            if curl -fsS --compressed --max-time 15 -H 'Cache-Control: no-cache' \
+                "https://dimateo.creativecrafts.pl/?deploy=$GITHUB_SHA-$attempt" -o "$page" &&
+                cmp -s dist/index.html "$page"; then
+              printf 'Verified https://dimateo.creativecrafts.pl/ for commit %s.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'The live page did not return this build.' >&2
+          exit 1

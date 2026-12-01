@@ -160,6 +160,9 @@ button:focus-visible, input:focus-visible, a:focus-visible {
 }
 .presets button:hover { background: var(--primary-soft); color: var(--primary-dark); transform: translateY(-1px); }
 .presets button.is-active { color: #fff; background: var(--primary); box-shadow: 0 5px 14px rgba(91,85,217,.26); }
+.presets.proofing-mode { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0 0 16px; }
+.ready-by-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ready-by-fields .field__control input { min-width: 0; height: 48px; padding: 0 10px; font-size: 16px; }
 .ready-time {
   margin-top: 12px;
   padding: 12px 14px;
@@ -316,6 +319,9 @@ footer strong { color: var(--ink); font-size: 17px; font-weight: 720; letter-spa
   .result-total > strong { font-size: 46px; }
   footer { align-items: center; }
   footer span { text-align: right; }
+}
+@media (max-width: 380px) {
+  .ready-by-fields { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
